@@ -1,0 +1,518 @@
+import makeWASocket, { useMultiFileAuthState, DisconnectReason, delay, fetchLatestBaileysVersion, Browsers, downloadMediaMessage, generateWAMessageFromContent, proto } from '@whiskeysockets/baileys';
+import { Boom } from '@hapi/boom';
+import pino from 'pino';
+import fs from 'fs';
+import readline from 'readline';
+import gtts from 'node-gtts';
+
+const ROLES_FILE = './data/roles.json';
+const BOTS_FILE = './data/bots.json';
+const DELAYS_FILE = './data/ncDelays.json';
+
+const defaultRoles = {
+    admins: [],
+    subAdmins: {}
+};
+
+const defaultDelays = {
+    nc1: 200,
+    nc2: 200,
+    nc3: 200,
+    nc4: 200,
+    nc5: 200,
+    nc7: 200,
+    nc8: 200
+};
+
+function loadRoles() {
+    try {
+        if (fs.existsSync(ROLES_FILE)) {
+            const data = fs.readFileSync(ROLES_FILE, 'utf8');
+            return JSON.parse(data);
+        }
+    } catch (err) {
+        console.log('[ROLES] Error loading roles, using defaults');
+    }
+    return { ...defaultRoles };
+}
+
+function saveRoles(roles) {
+    try {
+        if (!fs.existsSync('./data')) {
+            fs.mkdirSync('./data', { recursive: true });
+        }
+        fs.writeFileSync(ROLES_FILE, JSON.stringify(roles, null, 2));
+    } catch (err) {
+        console.error('[ROLES] Error saving roles:', err.message);
+    }
+}
+
+function loadDelays() {
+    try {
+        if (fs.existsSync(DELAYS_FILE)) {
+            const data = fs.readFileSync(DELAYS_FILE, 'utf8');
+            return { ...defaultDelays, ...JSON.parse(data) };
+        }
+    } catch (err) {
+        console.log('[DELAYS] Error loading delays, using defaults');
+    }
+    return { ...defaultDelays };
+}
+
+function saveDelays(delays) {
+    try {
+        if (!fs.existsSync('./data')) {
+            fs.mkdirSync('./data', { recursive: true });
+        }
+        fs.writeFileSync(DELAYS_FILE, JSON.stringify(delays, null, 2));
+    } catch (err) {
+        console.error('[DELAYS] Error saving delays:', err.message);
+    }
+}
+
+let roles = loadRoles();
+let ncDelays = loadDelays();
+
+function isAdmin(jid) {
+    return roles.admins.includes(jid);
+}
+
+function isSubAdmin(jid, groupJid) {
+    return roles.subAdmins[groupJid]?.includes(jid) || false;
+}
+
+function hasPermission(jid, groupJid) {
+    return isAdmin(jid) || isSubAdmin(jid, groupJid);
+}
+
+function addAdmin(jid) {
+    if (!roles.admins.includes(jid)) {
+        roles.admins.push(jid);
+        saveRoles(roles);
+        return true;
+    }
+    return false;
+}
+
+function removeAdmin(jid) {
+    const index = roles.admins.indexOf(jid);
+    if (index > -1) {
+        roles.admins.splice(index, 1);
+        saveRoles(roles);
+        return true;
+    }
+    return false;
+}
+
+function addSubAdmin(jid, groupJid) {
+    if (!roles.subAdmins[groupJid]) {
+        roles.subAdmins[groupJid] = [];
+    }
+    if (!roles.subAdmins[groupJid].includes(jid)) {
+        roles.subAdmins[groupJid].push(jid);
+        saveRoles(roles);
+        return true;
+    }
+    return false;
+}
+
+function removeSubAdmin(jid, groupJid) {
+    if (roles.subAdmins[groupJid]) {
+        const index = roles.subAdmins[groupJid].indexOf(jid);
+        if (index > -1) {
+            roles.subAdmins[groupJid].splice(index, 1);
+            saveRoles(roles);
+            return true;
+        }
+    }
+    return false;
+}
+
+const emojiArrays = {
+    nc1: ['😀', '😃', '😄', '😁', '😆', '😅', '😂', '😍', '🥰'],
+    nc2: ['💋', '❤️', '🩶', '🤍', '🩷', '💘', '💝', '💝', '❤️‍🩹', '💔', '❤️‍🔥', '💓', '💗'],
+    nc3: ['👍', '👎', '🫶', '🙌', '👐', '🤲', '🤜', '🤛', '✊', '👊', '🫳', '🫴', '🫱', '🫲'],
+    nc4: ['💐', '🌹', '🥀', '🌺', '🌷', '🪷', '🌸', '💮', '🏵️', '🪻', '🌻', '🌼'],
+    nc5: ['☀️', '🌞', '🌝', '🌚', '🌜', '🌛', '🌙', '⭐', '🌟', '✨', '🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'],
+    nc7: ['🦁', '🐯', '🐱', '🐺', '🙈', '🐮', '🐷', '🦄', '🦚', '🐳', '🐋', '🐋', '🐬', '🦈'],
+    nc8: ['🍓', '🍒', '🍎', '🍅', '🌶️', '🍉', '🍑', '🍊', '🥕', '🥭', '🍍', '🍌', '🌽', '🍋', '🍋‍🟩', '🍈', '🍐', '🫛', '🍆', '🍇']
+};
+
+const thunderMenu = `
+╔══════════════════════════════════════╗
+║  🌪️🌪️🌪️ 𝐒ꪻ𝐎𝐑𝐌 𝐁𝐎𝐓 🌪️🌪️🌪️              ║
+╠══════════════════════════════════════╣
+║     🌪️ 𝐌𝐔𝐋𝐓𝐈 𝐓𝐇𝐔𝐍𝐃𝐄𝐑 𝐒𝐘𝐒𝐓𝐄𝐌 🌪️    ║
+╠══════════════════════════════════════╣
+║  👑 𝐀𝐃𝐌𝐈𝐍 COMMANDS                   ║
+╠══════════════════════════════════════╣
+║  +admin      → Become admin (DM)     ║
+║  -admin      → Remove yourself       ║
+║  +sub        → Make sub-admin (reply)║
+║  -sub        → Remove sub-admin      ║
+╠══════════════════════════════════════╣
+║  🤖 𝐁𝐎𝐓 MANAGEMENT                   ║
+╠══════════════════════════════════════╣
+║  +add [num]  → Add new bot           ║
+║  +bots       → List all bots         ║
+║  +ping       → Check bot latency     ║
+╠══════════════════════════════════════╣
+║  🌪️ EMOJI NC ATTACKS 🌪️               ║
+╠══════════════════════════════════════╣
+║  +nc1 [text] → 😀😃😄😁😆😅😂😍🥰       ║
+║  +nc2 [text] → 💋❤️🩶🤍🩷💘💝          ║
+║  +nc3 [text] → 👍👎🫶🙌👐🤲           ║
+║  +nc4 [text] → 💐🌹🥀🌺🌷🪷           ║
+║  +nc5 [text] → ☀️🌞🌝🌚🌜🌛           ║
+║  +nc7 [text] → 🦁🐯🐱🐺🙈🐮           ║
+║  +nc8 [text] → 🍓🍒🍎🍅🌶️🍉           ║
+║                                      ║
+║  +delaync1 [ms] → Set nc1 delay      ║
+║  +delaync2 [ms] → Set nc2 delay      ║
+║  +delaync3 [ms] → Set nc3 delay      ║
+║  +delaync4 [ms] → Set nc4 delay      ║
+║  +delaync5 [ms] → Set nc5 delay      ║
+║  +delaync7 [ms] → Set nc7 delay      ║
+║  +delaync8 [ms] → Set nc8 delay      ║
+║                                      ║
+║  -nc         → Stop NC attacks       ║
+╠══════════════════════════════════════╣
+║  💬 MESSAGE ATTACKS                  ║
+╠══════════════════════════════════════╣
+║  +s [text] [delay]  → Slide attack   ║
+║  -s                 → Stop slides    ║
+║  +txt [text] [delay]→ Text spam      ║
+║  -txt               → Stop text      ║
+╠══════════════════════════════════════╣
+║  🎤 TTS VOICE ATTACKS                ║
+╠══════════════════════════════════════╣
+║  +tts [text]        → Send voice     ║
+║  +ttsatk [text] [delay] → Voice spam ║
+║  -ttsatk            → Stop voice     ║
+╠══════════════════════════════════════╣
+║  📸 PICTURE ATTACKS                  ║
+╠══════════════════════════════════════╣
+║  +pic [delay]       → Pic spam       ║
+║                      (reply to pic)  ║
+║  -pic               → Stop pic       ║
+╠══════════════════════════════════════╣
+║  🛑 STOP ALL                         ║
+╠══════════════════════════════════════╣
+║  -all        → Stop all attacks      ║
+╠══════════════════════════════════════╣
+║  📋 INFO                             ║
+╠══════════════════════════════════════╣
+║  +menu       → Show this menu        ║
+║  +status     → Active attacks        ║
+╠══════════════════════════════════════╣
+║       🌪️ THUNDER POWER 🌪️             ║
+╚══════════════════════════════════════╝
+`;
+
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+const question = (text) => new Promise((resolve) => rl.question(text, resolve));
+
+async function generateTTS(text, lang = 'en') {
+    return new Promise((resolve, reject) => {
+        const tts = gtts(lang);
+        const chunks = [];
+        
+        tts.stream(text).on('data', (chunk) => {
+            chunks.push(chunk);
+        }).on('end', () => {
+            resolve(Buffer.concat(chunks));
+        }).on('error', (err) => {
+            reject(err);
+        });
+    });
+}
+
+class CommandBus {
+    constructor() {
+        this.botSessions = new Map();
+        this.processedMessages = new Map();
+        this.messageCleanupInterval = 60000;
+        
+        setInterval(() => {
+            const now = Date.now();
+            this.processedMessages.forEach((timestamp, msgId) => {
+                if (now - timestamp > this.messageCleanupInterval) {
+                    this.processedMessages.delete(msgId);
+                }
+            });
+        }, this.messageCleanupInterval);
+    }
+
+    registerBot(botId, session) {
+        this.botSessions.set(botId, session);
+    }
+
+    unregisterBot(botId) {
+        this.botSessions.delete(botId);
+    }
+
+    shouldProcessMessage(msgId) {
+        if (this.processedMessages.has(msgId)) {
+            return false;
+        }
+        this.processedMessages.set(msgId, Date.now());
+        return true;
+    }
+
+    async broadcastCommand(commandType, data, originBotId, sendConfirmation = true) {
+        const bots = Array.from(this.botSessions.values()).filter(b => b.connected);
+        
+        for (const bot of bots) {
+            try {
+                const isOrigin = bot.botId === originBotId;
+                await bot.executeCommand(commandType, data, isOrigin && sendConfirmation);
+            } catch (err) {
+                console.error(`[${bot.botId}] Command execution error:`, err.message);
+            }
+        }
+    }
+
+    getAllBots() {
+        return Array.from(this.botSessions.values());
+    }
+
+    getConnectedBots() {
+        return Array.from(this.botSessions.values()).filter(b => b.connected);
+    }
+
+    getLeaderBot() {
+        const connected = this.getConnectedBots();
+        return connected.length > 0 ? connected[0] : null;
+    }
+}
+
+class BotSession {
+    constructor(botId, phoneNumber, botManager, requestingJid = null) {
+        this.botId = botId;
+        this.phoneNumber = phoneNumber;
+        this.botManager = botManager;
+        this.requestingJid = requestingJid;
+        this.sock = null;
+        this.connected = false;
+        this.botNumber = null;
+        this.authPath = `./auth/${botId}`;
+        this.pairingCodeRequested = false;
+        
+        this.activeNameChanges = new Map();
+        this.activeSlides = new Map();
+        this.activeTxtSenders = new Map();
+        this.activeTTSSenders = new Map();
+        this.activePicSenders = new Map();
+    }
+
+    async connect() {
+        try {
+            if (!fs.existsSync(this.authPath)) {
+                fs.mkdirSync(this.authPath, { recursive: true });
+            }
+
+            const { state, saveCreds } = await useMultiFileAuthState(this.authPath);
+            const { version } = await fetchLatestBaileysVersion();
+            
+            const needsPairing = !state.creds.registered;
+
+            this.sock = makeWASocket({
+                auth: state,
+                logger: pino({ level: 'silent' }),
+                browser: Browsers.macOS('Chrome'),
+                version,
+                printQRInTerminal: false,
+                connectTimeoutMs: 60000,
+                defaultQueryTimeoutMs: 0,
+                keepAliveIntervalMs: 30000,
+                emitOwnEvents: true,
+                fireInitQueries: true,
+                generateHighQualityLinkPreview: false,
+                syncFullHistory: false,
+                markOnlineOnConnect: false
+            });
+
+            this.sock.ev.on('connection.update', async (update) => {
+                const { connection, lastDisconnect } = update;
+
+                if (needsPairing && this.phoneNumber && !this.pairingCodeRequested && !state.creds.registered) {
+                    this.pairingCodeRequested = true;
+                    await delay(2000);
+                    try {
+                        const code = await this.sock.requestPairingCode(this.phoneNumber);
+                        console.log(`[${this.botId}] Pairing code: ${code}`);
+                        
+                        if (this.requestingJid) {
+                            const connectedBots = this.botManager.commandBus.getConnectedBots();
+                            if (connectedBots.length > 0) {
+                                const firstBot = connectedBots[0];
+                                await firstBot.sock.sendMessage(this.requestingJid, {
+                                    text: `🤖 *${this.botId} PAIRING CODE* 🤖\n\n` +
+                                          `╔══════════════════════════════════╗\n` +
+                                          `║      YOUR PAIRING CODE IS:       ║\n` +
+                                          `╠══════════════════════════════════╣\n` +
+                                          `║          ${code}              ║\n` +
+                                          `╠══════════════════════════════════╣\n` +
+                                          `║  Go to WhatsApp > Linked Devices ║\n` +
+                                          `║  > Link a Device > Link with     ║\n` +
+                                          `║  phone number instead            ║\n` +
+                                          `╚══════════════════════════════════╝\n\n` +
+                                          `📱 Number: ${this.phoneNumber}`
+                                });
+                            }
+                        } else {
+                            console.log(`\n╔══════════════════════════════════╗`);
+                            console.log(`║   ${this.botId} PAIRING CODE        ║`);
+                            console.log(`╠══════════════════════════════════╣`);
+                            console.log(`║          ${code}              ║`);
+                            console.log(`╠══════════════════════════════════╣`);
+                            console.log(`║  Go to WhatsApp > Linked Devices ║`);
+                            console.log(`║  > Link a Device > Link with     ║`);
+                            console.log(`║  phone number instead            ║`);
+                            console.log(`╚══════════════════════════════════╝\n`);
+                        }
+                    } catch (err) {
+                        console.error(`[${this.botId}] Error getting pairing code:`, err.message);
+                        this.pairingCodeRequested = false;
+                    }
+                }
+
+                if (connection === 'close') {
+                    const statusCode = (lastDisconnect?.error instanceof Boom)
+                        ? lastDisconnect.error.output.statusCode
+                        : 500;
+
+                    const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+                    
+                    console.log(`[${this.botId}] Connection closed. Status: ${statusCode}`);
+                    this.connected = false;
+
+                    if (shouldReconnect) {
+                        console.log(`[${this.botId}] Reconnecting in 5 seconds...`);
+                        await delay(5000);
+                        this.connect();
+                    } else {
+                        console.log(`[${this.botId}] Logged out.`);
+                        this.botManager.removeBot(this.botId);
+                    }
+                } else if (connection === 'open') {
+                    console.log(`[${this.botId}] ✅ CONNECTED!`);
+                    this.connected = true;
+                    this.botNumber = this.sock.user.id.split(':')[0] + '@s.whatsapp.net';
+                    console.log(`[${this.botId}] Number:`, this.botNumber);
+                }
+            });
+
+            this.sock.ev.on('creds.update', saveCreds);
+            this.sock.ev.on('messages.upsert', async (m) => this.handleMessage(m));
+
+        } catch (err) {
+            console.error(`[${this.botId}] Connection error:`, err.message);
+        }
+    }
+
+    async handleMessage({ messages, type }) {
+        try {
+            if (type !== 'notify') return;
+            
+            const msg = messages[0];
+            if (!msg.message) return;
+            if (msg.key.fromMe) return;
+            
+            const messageType = Object.keys(msg.message)[0];
+            if (messageType === 'protocolMessage' || messageType === 'senderKeyDistributionMessage') return;
+
+            const from = msg.key.remoteJid;
+            const isGroup = from.endsWith('@g.us');
+            const sender = isGroup ? msg.key.participant : from;
+            
+            const msgId = msg.key.id;
+            const isLeader = this.botManager.commandBus.getLeaderBot()?.botId === this.botId;
+            
+            if (!isLeader && !this.botManager.commandBus.shouldProcessMessage(msgId)) {
+                return;
+            }
+            
+            if (isLeader) {
+                if (!this.botManager.commandBus.shouldProcessMessage(msgId)) {
+                    return;
+                }
+            }
+            
+            this.activeSlides.forEach((task, taskId) => {
+                if (task.active && task.groupJid === from && task.targetJid === sender) {
+                    task.latestMsg = msg;
+                    task.hasNewMsg = true;
+                }
+            });
+            
+            let text = msg.message.conversation || 
+                      msg.message.extendedTextMessage?.text || 
+                      msg.message.imageMessage?.caption || '';
+
+            const originalText = text;
+            text = text.trim().toLowerCase();
+
+            console.log(`[${this.botId}] MSG from ${sender}: ${text}`);
+
+            const isDM = !isGroup;
+            const senderIsAdmin = isAdmin(sender);
+            const senderIsSubAdmin = isGroup ? isSubAdmin(sender, from) : false;
+            const senderHasPermission = senderIsAdmin || senderIsSubAdmin;
+
+            if (isDM && text === '+admin') {
+                if (roles.admins.length === 0) {
+                    addAdmin(sender);
+                    await this.sendMessage(from, `🌪️ *THUNDER ${this.botId}* 🌪️\n\n✅ You are now the ADMIN!\n\nSend *+menu* to see commands`);
+                    console.log(`[${this.botId}] New admin:`, sender);
+                } else if (senderIsAdmin) {
+                    await this.sendMessage(from, `⚠️ You are already the admin! - ${this.botId}`);
+                } else {
+                    await this.sendMessage(from, `❌ Admin already exists! Only one admin allowed. - ${this.botId}`);
+                }
+                return;
+            }
+
+            if (isDM && text === '-admin') {
+                if (senderIsAdmin) {
+                    removeAdmin(sender);
+                    await this.sendMessage(from, `✅ You are no longer an admin! - ${this.botId}`);
+                    console.log(`[${this.botId}] Removed admin:`, sender);
+                } else {
+                    await this.sendMessage(from, `⚠️ You are not an admin! - ${this.botId}`);
+                }
+                return;
+            }
+
+            if (isGroup && text === '+sub' && senderIsAdmin) {
+                if (!msg.message.extendedTextMessage?.contextInfo?.participant) {
+                    await this.sendMessage(from, `❌ Reply to someone to make them sub-admin! - ${this.botId}`);
+                    return;
+                }
+                const targetJid = msg.message.extendedTextMessage.contextInfo.participant;
+                if (addSubAdmin(targetJid, from)) {
+                    await this.sendMessage(from, `✅ @${targetJid.split('@')[0]} is now a SUB-ADMIN! - ${this.botId}`, [targetJid]);
+                } else {
+                    await this.sendMessage(from, `⚠️ Already a sub-admin! - ${this.botId}`);
+                }
+                return;
+            }
+
+            if (isGroup && text === '-sub' && senderIsAdmin) {
+                if (!msg.message.extendedTextMessage?.contextInfo?.participant) {
+                    await this.sendMessage(from, `❌ Reply to someone to remove them as sub-admin! - ${this.botId}`);
+                    return;
+                }
+                const targetJid = msg.message.extendedTextMessage.contextInfo.participant;
+                if (removeSubAdmin(targetJid, from)) {
+                    await this.sendMessage(from, `✅ @${targetJid.split('@')[0]} is no longer a sub-admin! - ${this.botId}`, [targetJid]);
+                } else {
+                    await this.sendMessage(from, `⚠️ Not a sub-admin! - ${this.botId}`);
+                }
+                return;
+            }
+
+            if (originalText.toLowerCase().startsWith('+add ') && senderIsAdmin) {
+                const number = originalText.slice(5).trim().replace(/[^0-9]/g, '');
+                if (number.length < 10) {
+                    awai
